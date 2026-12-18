@@ -43,7 +43,7 @@
     creates: /etc/ssl/certs/lab.crt
 - fetch:
     src: /etc/ssl/certs/lab.crt
-    dest: "{{ playbook_dir }}/.state/lab.crt"
+    dest: "{{ playbook_dir }}/../.state/lab.crt"
     flat: true
 - name: Configurer le frontend avec détection du nœud actif en base
   copy:

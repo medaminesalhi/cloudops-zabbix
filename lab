@@ -12,8 +12,8 @@ check() {
   test "$(uname -m)" = x86_64 || { echo "Hôte x86_64 requis"; exit 1; }
   test -c /dev/vboxdrv || { echo "Pilote VirtualBox indisponible. Vérifiez vboxdrv et Secure Boot."; exit 1; }
   vagrant validate
-  ansible-playbook site.yml --syntax-check
-  ansible-playbook extra.yml --syntax-check
+  ansible-playbook ansible/site.yml --syntax-check
+  ansible-playbook ansible/extra.yml --syntax-check
 }
 config() {
   vagrant ssh-config portal zbx1 zbx2 web mysql1 relay remote "$@" > .state/ssh.new
@@ -41,12 +41,12 @@ PY
   if [[ -s .vagrant/machines/extra/virtualbox/id ]]; then vagrant up extra; fi
   config
   test -s .state/ssh
-  play site.yml
+  play ansible/site.yml
   if [[ -s .vagrant/machines/extra/virtualbox/id ]]; then config extra; fi
   ./lab verify
   ./lab access ;;
- extra) vagrant up extra; config extra; play extra.yml; ./lab verify extra ;;
- verify) python3 files/api.py verify "${2:-base}" ;;
+ extra) vagrant up extra; config extra; play ansible/extra.yml; ./lab verify extra ;;
+ verify) python3 scripts/api.py verify "${2:-base}" ;;
  access) echo 'https://localhost:8443   Admin'
   python3 -c 'import json;print(json.load(open(".state/secrets.json"))["admin"])' ;;
  status) vagrant status; vagrant ssh zbx1 -c 'sudo zabbix_server -R ha_status' || vagrant ssh zbx2 -c 'sudo zabbix_server -R ha_status' ;;

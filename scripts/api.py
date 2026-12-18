@@ -21,7 +21,7 @@ def api(method, **params):
     if token:
         data['auth'] = token
     req = urllib.request.Request(URL, json.dumps(data).encode(), {'Content-Type':'application/json'})
-    with http.open(req, timeout=25) as response:
+    with http.open(req, timeout=180) as response:
         result = json.load(response)
     if 'error' in result:
         raise RuntimeError(method + ': ' + str(result['error']['data']))

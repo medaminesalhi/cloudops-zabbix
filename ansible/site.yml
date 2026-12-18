@@ -74,9 +74,9 @@
   gather_facts: false
   tasks:
     - name: Configurer la plateforme via son API HTTPS
-      command: python3 files/api.py setup
+      command: python3 scripts/api.py setup
       args:
-        chdir: "{{ playbook_dir }}"
+        chdir: "{{ playbook_dir }}/.."
       register: api
     - debug:
         var: api.stdout_lines
