@@ -1,0 +1,148 @@
+% Compilation : xelatex Scenarios-Zabbix.tex
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=19mm,top=22mm,bottom=22mm,headheight=16pt]{geometry}
+\usepackage{fontspec,xcolor,fancyhdr,fancyvrb,tabularx}
+\setmainfont{DejaVu Sans}
+\setmonofont{DejaVu Sans Mono}[Scale=0.84]
+\definecolor{ink}{HTML}{132F44}
+\definecolor{accent}{HTML}{BB2439}
+\definecolor{teal}{HTML}{006F67}
+\definecolor{pale}{HTML}{EBF5F4}
+\pagestyle{fancy}\fancyhf{}
+\lhead{\small\bfseries CLOUDOPS\quad /\quad ZABBIX 7.0}
+\rhead{\small LABORATOIRE MULTISITE}
+\lfoot{\small Ubuntu 24.04\quad /\quad Vagrant + Ansible}
+\rfoot{\bfseries\thepage\quad /\quad 4}
+\setlength{\parindent}{0pt}\setlength{\parskip}{5pt}
+\newcommand{\titre}[2]{{\small\bfseries\color{accent}#1}\par{\fontsize{23}{27}\selectfont\bfseries #2}\par\medskip}
+\newcommand{\test}[2]{\par\medskip{\Large\bfseries\textcolor{accent}{#1}\quad #2}\par}
+\newcommand{\preuve}[1]{\par\smallskip\begingroup\setlength{\fboxsep}{9pt}\colorbox{pale}{\parbox{\dimexpr\linewidth-18pt}{\textcolor{teal}{\bfseries À filmer}\quad #1}}\endgroup\par}
+\newcommand{\tagg}[1]{\textbf{\textcolor{teal}{#1}}}
+\DefineVerbatimEnvironment{Shell}{Verbatim}{fontsize=\small,frame=leftline,framerule=2pt,framesep=6pt,rulecolor=\color{teal},xleftmargin=5pt}
+\begin{document}\color{ink}\raggedright
+\titre{GUIDE DE DÉMONSTRATION}{Six scénarios de supervision}
+Mesurer une panne, observer la réaction de Zabbix et vérifier le retour du service. Les six tests portent sur le laboratoire à deux sites et sept VM, avec une huitième VM facultative.
+\test{}{Préparer la capture}
+Depuis le PC Ubuntu, ouvrir un terminal dans le projet. Les commandes qui commencent par \texttt{vagrant} s’exécutent sur le PC. Après une connexion SSH interactive, taper \texttt{exit} pour revenir au PC.
+\begin{Shell}
+cd ~/Documents/CloudOps-Zabbix
+vagrant status
+python3 scripts/api.py verify
+\end{Shell}
+Vérifier la présence d’un moteur actif (3), d’un secours (0) et de mesures récentes sur \texttt{web}, \texttt{mysql1} et \texttt{remote}. Ouvrir les deux pages dans le navigateur.
+\par\tagg{Portail}\quad \texttt{https://localhost:8443}\quad •\quad Dashboard CloudOps NOC\\
+\tagg{Application}\quad \texttt{http://127.0.0.1:8088}
+\par Dans \textbf{Monitoring → Problems}, choisir \textbf{Recent problems} pour garder les incidents résolus à l’écran. Attendre le retour à la normale entre deux essais.
+\test{01}{Arrêt et relance automatique de Nginx}
+\tagg{Sur le PC, terminal 1.} Laisser cette boucle tourner pendant le test. Le code 200 indique que la page répond. Le code 000 indique l’absence de réponse HTTP.
+\begin{Shell}
+while true; do
+  date +%T
+  curl -s --max-time 2 -o /dev/null -w '%{http_code}\\n' \\
+    http://127.0.0.1:8088/
+  sleep 1
+done
+\end{Shell}
+\tagg{Sur le PC, terminal 2.} Arrêter Nginx, puis laisser Zabbix intervenir.
+\begin{Shell}
+vagrant ssh web -c 'sudo systemctl stop nginx'
+\end{Shell}
+Après deux contrôles HTTP négatifs, rechercher \textbf{CloudOps - HTTP web indisponible}. Consulter le journal après la tentative, puis arrêter la boucle avec Ctrl+C.
+\begin{Shell}
+vagrant ssh web -c 'sudo journalctl -t cloudops -n 10 --no-pager'
+\end{Shell}
+\preuve{La séquence 200 → 000 → 200, l’incident et la relance horodatée. Si la réparation échoue, récupérer le service avec \texttt{vagrant ssh web -c 'sudo systemctl start nginx'} et noter la reprise manuelle.}
+\newpage
+\titre{PERFORMANCES ET DISPONIBILITÉ}{Surveiller le CPU et MySQL}
+\test{02}{Dépasser le seuil CPU}
+\tagg{Avant le test.} Dans \textbf{Monitoring → Latest data}, choisir l’hôte \texttt{web}, rechercher « CPU occupé » et ouvrir \textbf{Graph}. Sélectionner les cinq dernières minutes et relever la valeur au repos.
+\par\tagg{Sur le PC.} Lancer la charge sur le seul vCPU de la VM web.
+\begin{Shell}
+vagrant ssh web -c 'stress-ng --cpu 1 --timeout 65s'
+\end{Shell}
+\tagg{Dans Zabbix.} L’indicateur \texttt{lab.cpu} est interrogé toutes les cinq secondes. L’alerte se déclenche si le minimum des mesures de la fenêtre de 15 secondes dépasse 80\,\%. Un pic isolé peut donc passer sans alerte.
+\par\tagg{Retour à la normale.} Après 65 secondes, la charge s’arrête. Attendre une nouvelle mesure sous le seuil et vérifier la résolution dans \textbf{Problems}. Pour interrompre la charge plus tôt, utiliser Ctrl+C.
+\preuve{Le niveau initial, le plateau de charge, l’événement « CloudOps - CPU supérieur à 80 \% » et la baisse du CPU. Si le CPU est resté trop peu de temps au-dessus de 80\,\%, conserver la courbe et noter le résultat observé.}
+\vspace{5mm}
+\test{03}{Interrompre MySQL sur une VM accessible}
+\tagg{Avant le test.} Ouvrir \textbf{Latest data} pour \texttt{mysql1}. Afficher les indicateurs « MySQL répond » et « Horodatage agent ». Vérifier que MySQL répond et que l’horodatage évolue.
+\begin{Shell}
+vagrant ssh mysql1 -c 'sudo mysql -e "SELECT 1;"'
+vagrant ssh mysql1 -c 'sudo systemctl stop mysql'
+vagrant ssh mysql1 -c 'systemctl is-active mysql'
+\end{Shell}
+\tagg{Pendant la panne.} Le terminal affiche \texttt{inactive}. Après deux mesures nulles de \texttt{lab.mysql}, rechercher « CloudOps - MySQL indisponible ». L’agent continue à envoyer son horodatage.
+\par\tagg{Reprise manuelle.} Une fois l’alerte visible, redémarrer MySQL et vérifier que le serveur traite une requête SQL.
+\begin{Shell}
+vagrant ssh mysql1 -c 'sudo systemctl start mysql'
+vagrant ssh mysql1 -c 'sudo mysql -e "SELECT 1;"'
+\end{Shell}
+\preuve{La valeur de \texttt{lab.mysql} passe de 1 à 0 puis revient à 1. L’horodatage de l’agent continue à progresser. Cette observation permet de situer la panne au niveau du service MySQL.}
+\newpage
+\titre{RÉSILIENCE}{Tester le proxy et le basculement HA}
+\test{04}{Isoler le proxy pendant deux minutes}
+Ouvrir \textbf{Latest data → remote → Horodatage agent → History}. Relever l’heure de la dernière mesure. Garder aussi l’historique de \texttt{web} visible pour comparaison.
+\par\tagg{Sur le PC.} Se connecter à la VM du proxy.
+\begin{Shell}
+vagrant ssh relay
+\end{Shell}
+\tagg{Dans relay.} Programmer la suppression de la règle avant de bloquer les envois du proxy vers les moteurs. Exécuter ce bloc une seule fois.
+\begin{Shell}
+date -Is
+sudo systemd-run --on-active=120s /usr/local/sbin/lab-cut reset &&
+sudo iptables -I OUTPUT -d 10.77.10.0/24 -p tcp --dport 10051 \\
+  -m comment --comment lab-zbx -j REJECT
+\end{Shell}
+Le portail cesse de recevoir les nouvelles valeurs de \texttt{remote}. Le proxy continue sa collecte locale dans SQLite. Les contrôles de \texttt{web} se poursuivent. Après deux minutes, attendre la synchronisation et actualiser l’historique.
+\par\tagg{Pour rétablir immédiatement la liaison ou terminer le test}
+\begin{Shell}
+sudo /usr/local/sbin/lab-cut reset
+exit
+\end{Shell}
+\preuve{Les valeurs de \texttt{remote} horodatées pendant la coupure apparaissent après reconnexion. Garder les heures visibles au montage pour prouver la reprise de l’historique.}
+\test{05}{Arrêter le moteur Zabbix actif}
+\tagg{Sur le PC.} Lire la colonne Status. Le moteur à arrêter porte la mention \texttt{active}. Garder \texttt{portal} en marche pour que PostgreSQL reste disponible.
+\begin{Shell}
+vagrant ssh zbx1 -c 'sudo zabbix_server -R ha_status'
+\end{Shell}
+Si \texttt{zbx1} est actif, exécuter les lignes suivantes. Si \texttt{zbx2} est actif, inverser les deux noms dans ce bloc. Répéter la deuxième ligne jusqu’au basculement, puis démarrer l’ancien actif avec la troisième.
+\begin{Shell}
+vagrant ssh zbx1 -c 'sudo systemctl stop zabbix-server'
+vagrant ssh zbx2 -c 'sudo zabbix_server -R ha_status'
+vagrant ssh zbx1 -c 'sudo systemctl start zabbix-server'
+python3 scripts/api.py verify
+\end{Shell}
+\preuve{Le changement de rôle et une mesure de \texttt{web} plus récente que le basculement. Après le retour du premier moteur, vérifier qu’un seul nœud est actif. La HA couvre ici les moteurs Zabbix.}
+\newpage
+\titre{EXTENSION ET BILAN}{Ajouter une VM et relever les résultats}
+\test{06}{Auto-enregistrement de la VM extra}
+\tagg{Essai facultatif.} Réserver 1 Gio de RAM supplémentaire et une connexion Internet pour installer les paquets. Pour une première intégration, vérifier que \texttt{extra} est absent de \textbf{Data collection → Hosts}.
+\par\tagg{Sur le PC.} Depuis la racine du projet, créer la VM, mettre à jour les accès SSH utilisés par Ansible et installer l’agent actif. Les fichiers de configuration et les secrets proviennent du déploiement initial.
+\begin{Shell}
+cd ~/Documents/CloudOps-Zabbix
+umask 077
+vagrant up extra &&
+vagrant ssh-config portal zbx1 zbx2 web mysql1 relay remote extra \\
+  > .state/ssh.new &&
+mv .state/ssh.new .state/ssh &&
+ansible-playbook ansible/extra.yml -e @.state/secrets.json &&
+python3 scripts/api.py verify extra
+\end{Shell}
+\tagg{Dans Zabbix.} L’agent annonce les métadonnées \texttt{cloudops-enroll}. L’action d’enregistrement ajoute l’hôte au groupe CloudOps et lui associe le modèle \textbf{Linux by Zabbix agent active}. Attendre la première collecte.
+\preuve{L’apparition de \texttt{extra} dans les hôtes, son modèle et une valeur récente de \texttt{agent.ping} égale à 1. Si la VM existe déjà, présenter la collecte active et préciser que l’enregistrement a déjà eu lieu.}
+\test{}{Fiche de résultats}
+\small Relever les heures dans le même fuseau. Pour la détection, soustraire l’heure de panne à l’heure de l’alerte. Pour le rétablissement, soustraire l’heure de panne à l’heure du premier contrôle réussi.
+\par\medskip
+\renewcommand{\arraystretch}{1.65}
+\begin{tabularx}{\linewidth}{@{}Xlll@{}}
+\hline
+\textbf{Essai} & \textbf{Début} & \textbf{Alerte ou reprise} & \textbf{Résultat observé}\\\hline
+01\quad Nginx & \hspace{18mm} & & \\\hline
+02\quad Charge CPU & & & \\\hline
+03\quad MySQL & & & \\\hline
+04\quad Proxy distant & & & \\\hline
+05\quad Basculement HA & & & \\\hline
+06\quad Nouvelle VM & & & \\\hline
+\end{tabularx}
+\par\medskip\tagg{Vidéo de 9 minutes.} Prévoir 2 min pour l’objectif et l’architecture, 2 min pour Nginx, 2 min pour le proxy, 2 min pour la HA et 1 min pour les résultats. Présenter les autres essais dans le bilan.
+\end{document}
