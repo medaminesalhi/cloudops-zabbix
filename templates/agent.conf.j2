@@ -1,0 +1,27 @@
+LogFile=/var/log/zabbix/zabbix_agent2.log
+LogFileSize=10
+PidFile=/run/zabbix/zabbix_agent2.pid
+ControlSocket=/run/zabbix/agent.sock
+PluginSocket=/run/zabbix/agent.plugin.sock
+Hostname={{ inventory_hostname }}
+TLSPSKFile=/etc/zabbix/agent.psk
+{% if inventory_hostname == 'extra' %}
+ServerActive=10.77.10.11;10.77.10.12
+HostMetadata=cloudops-enroll
+TLSConnect=psk
+TLSPSKIdentity=cloudops-enroll
+RefreshActiveChecks=10
+{% else %}
+Server={{ '10.77.20.10' if inventory_hostname == 'remote' else '10.77.10.11,10.77.10.12' }}
+TLSAccept=psk
+TLSPSKIdentity=cloudops-linux
+UserParameter=lab.clock,date +%s
+{% if inventory_hostname == 'web' %}
+UserParameter=lab.cpu,/usr/local/bin/lab-cpu
+AllowKey=system.run[/usr/bin/sudo -n /usr/local/sbin/heal-nginx,*]
+DenyKey=system.run[*]
+{% endif %}
+{% if inventory_hostname == 'mysql1' %}
+UserParameter=lab.mysql,mysqladmin --no-defaults --connect-timeout=2 ping --silent >/dev/null 2>&1 && echo 1 || echo 0
+{% endif %}
+{% endif %}

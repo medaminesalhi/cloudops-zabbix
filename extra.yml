@@ -1,0 +1,6 @@
+---
+- hosts: optional
+  become: true
+  tasks:
+    - import_tasks: common.yml
+    - import_tasks: agent.yml

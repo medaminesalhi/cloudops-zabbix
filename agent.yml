@@ -1,0 +1,63 @@
+- name: Déployer les pages de test
+  copy:
+    dest: /var/www/html/index.html
+    content: |
+      <!doctype html><html lang="fr"><meta charset="utf-8"><title>CloudOps</title>
+      <style>body{background:#102337;color:#fff;font:24px system-ui;margin:12%}small{color:#62e5bf}</style>
+      <small>CLOUDOPS / SITE {{ 'B' if inventory_hostname == 'remote' else 'A' }}</small>
+      <h1>{{ inventory_hostname }} · Service disponible</h1><p>Nginx répond aux requêtes HTTP.</p></html>
+  when: inventory_hostname in ['web','remote']
+- systemd:
+    name: nginx
+    state: started
+    enabled: true
+  when: inventory_hostname in ['web','remote']
+- systemd:
+    name: mysql
+    state: started
+    enabled: true
+  when: inventory_hostname == 'mysql1'
+- name: Autoriser exactement une commande de remédiation
+  copy:
+    dest: /etc/sudoers.d/zabbix-nginx
+    mode: '0440'
+    validate: /usr/sbin/visudo -cf %s
+    content: |
+      zabbix ALL=(root) NOPASSWD: /usr/local/sbin/heal-nginx
+  when: inventory_hostname == 'web'
+- copy:
+    dest: /usr/local/sbin/heal-nginx
+    mode: '0755'
+    content: |
+      #!/bin/bash
+      set -eu
+      exec 9>/run/cloudops-repair.lock
+      flock -n 9 || exit 0
+      if systemctl is-active --quiet nginx; then exit 0; fi
+      if [[ -f /run/cloudops-last ]] && (( $(date +%s) - $(stat -c %Y /run/cloudops-last) < 60 )); then exit 0; fi
+      touch /run/cloudops-last
+      logger -t cloudops "Tentative de relance Nginx demandée par Zabbix"
+      /usr/sbin/nginx -t && systemctl start nginx
+      curl -fsS --max-time 3 http://127.0.0.1/ >/dev/null && logger -t cloudops "HTTP rétabli"
+  when: inventory_hostname == 'web'
+- copy:
+    dest: /etc/zabbix/agent.psk
+    group: zabbix
+    mode: '0640'
+    content: "{{ enroll if inventory_hostname == 'extra' else psk }}\n"
+  no_log: true
+- copy:
+    src: cpu
+    dest: /usr/local/bin/lab-cpu
+    mode: "0755"
+  when: inventory_hostname == "web"
+- name: Définir les agents et les contrôles du laboratoire
+  template:
+    src: agent.conf.j2
+    dest: /etc/zabbix/zabbix_agent2.conf
+    group: zabbix
+    mode: '0640'
+- systemd:
+    name: zabbix-agent2
+    enabled: true
+    state: restarted

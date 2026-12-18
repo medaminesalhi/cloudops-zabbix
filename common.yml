@@ -1,0 +1,55 @@
+- name: Vérifier la distribution invitée
+  assert:
+    that:
+      - ansible_distribution == 'Ubuntu'
+      - ansible_distribution_version == '24.04'
+      - ansible_architecture == 'x86_64'
+- name: Préparer APT
+  apt:
+    name: [ca-certificates, curl, gnupg, openssl, xz-utils, locales, python3-apt]
+    update_cache: true
+    cache_valid_time: 1800
+    lock_timeout: 300
+  retries: 3
+  delay: 10
+  register: baseapt
+  until: baseapt is succeeded
+- name: Télécharger le paquet officiel du dépôt Zabbix 7.0
+  get_url:
+    url: https://repo.zabbix.com/zabbix/7.0/ubuntu/pool/main/z/zabbix-release/zabbix-release_latest_7.0+ubuntu24.04_all.deb
+    dest: /tmp/cloudops-release.deb
+    mode: '0644'
+    checksum: sha256:4f206504c2bc1cff36edf762e2274d0686b0e796b772533c95d04bbe265654de
+- name: Activer le dépôt
+  apt:
+    deb: /tmp/cloudops-release.deb
+    lock_timeout: 240
+- name: Installer les paquets de chaque rôle
+  apt:
+    name: "{{ bundles[inventory_hostname] }}"
+    update_cache: true
+    lock_timeout: 300
+    policy_rc_d: 101
+  vars:
+    bundles:
+      portal: [postgresql, zabbix-sql-scripts, nginx, zabbix-frontend-php, zabbix-nginx-conf, php8.3-pgsql, php8.3-fpm]
+      zbx1: [zabbix-server-pgsql]
+      zbx2: [zabbix-server-pgsql]
+      relay: [zabbix-proxy-sqlite3, iptables]
+      web: [nginx, zabbix-agent2, stress-ng]
+      remote: [nginx, zabbix-agent2]
+      mysql1: [mysql-server, zabbix-agent2]
+      extra: [zabbix-agent2]
+  register: install
+  until: install is succeeded
+  retries: 3
+  delay: 10
+- name: Assurer les répertoires d'exécution au premier démarrage
+  file:
+    path: "{{ item }}"
+    state: directory
+    owner: zabbix
+    group: zabbix
+    mode: '0755'
+  loop: [/run/zabbix, /var/log/zabbix]
+  when: inventory_hostname != 'portal'

@@ -1,0 +1,50 @@
+- file:
+    path: /var/lib/zabbix
+    state: directory
+    owner: zabbix
+    group: zabbix
+    mode: '0750'
+- copy:
+    dest: /etc/zabbix/proxy.psk
+    group: zabbix
+    mode: '0640'
+    content: "{{ relaykey }}\n"
+  no_log: true
+- name: Configurer le proxy actif et le stockage persistant de 24 heures
+  copy:
+    dest: /etc/zabbix/zabbix_proxy.conf
+    group: zabbix
+    mode: '0640'
+    content: |
+      ProxyMode=0
+      Server=10.77.10.11;10.77.10.12
+      Hostname=relay
+      LogFile=/var/log/zabbix/zabbix_proxy.log
+      LogFileSize=10
+      PidFile=/run/zabbix/zabbix_proxy.pid
+      SocketDir=/run/zabbix
+      DBName=/var/lib/zabbix/proxy.db
+      ProxyBufferMode=disk
+      ProxyOfflineBuffer=24
+      ProxyConfigFrequency=10
+      TLSConnect=psk
+      TLSPSKIdentity=cloudops-relay
+      TLSPSKFile=/etc/zabbix/proxy.psk
+- name: Installer la simulation réseau réversible
+  copy:
+    dest: /usr/local/sbin/lab-cut
+    mode: '0755'
+    content: |
+      #!/bin/bash
+      set -eu
+      rule=(OUTPUT -d 10.77.10.0/24 -p tcp --dport 10051 -m comment --comment lab-zbx -j REJECT)
+      if [[ ${1:-} == reset ]]; then
+        while iptables -C "${rule[@]}" 2>/dev/null; do iptables -D "${rule[@]}"; done
+      else
+        systemd-run --on-active=120s /usr/local/sbin/lab-cut reset
+        iptables -I "${rule[@]}"
+      fi
+- systemd:
+    name: zabbix-proxy
+    enabled: true
+    state: restarted

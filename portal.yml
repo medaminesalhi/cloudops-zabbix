@@ -1,0 +1,85 @@
+- name: Préparer la locale de l'interface
+  command: locale-gen en_US.UTF-8 fr_FR.UTF-8
+  changed_when: false
+- name: Écouter sur le réseau interne A
+  lineinfile:
+    path: /etc/postgresql/16/main/postgresql.conf
+    regexp: '^#?listen_addresses\s*='
+    line: "listen_addresses = '127.0.0.1,10.77.10.10'"
+- name: Restreindre les accès distants aux moteurs HA
+  blockinfile:
+    path: /etc/postgresql/16/main/pg_hba.conf
+    block: |
+      hostssl zabbix zabbix 10.77.10.11/32 scram-sha-256
+      hostssl zabbix zabbix 10.77.10.12/32 scram-sha-256
+- name: Démarrer PostgreSQL
+  systemd:
+    name: postgresql@16-main
+    state: restarted
+    enabled: true
+- name: Créer le rôle, la base et le schéma dans une transaction
+  shell: |
+    set -euo pipefail
+    cd /tmp
+    sql() { runuser -u postgres -- psql -X -v ON_ERROR_STOP=1 "$@"; }
+    if [[ "$(sql -Atc "SELECT 1 FROM pg_roles WHERE rolname='zabbix'")" != 1 ]]; then
+      sql -c 'CREATE ROLE zabbix LOGIN'
+    fi
+    sql <<'SQL'
+    ALTER ROLE zabbix PASSWORD '{{ pgpass }}';
+    SQL
+    if [[ "$(sql -Atc "SELECT 1 FROM pg_database WHERE datname='zabbix'")" != 1 ]]; then
+      runuser -u postgres -- createdb -O zabbix -E UTF8 -T template0 zabbix
+    fi
+    if [[ -z "$(sql -d zabbix -Atc "SELECT to_regclass('public.dbversion')")" ]]; then
+      zcat /usr/share/zabbix-sql-scripts/postgresql/server.sql.gz | sed -E "/^(BEGIN|START TRANSACTION|COMMIT);$/d" | PGPASSWORD='{{ pgpass }}' psql -X -h 127.0.0.1 -U zabbix -d zabbix -v ON_ERROR_STOP=1 -1 -f -
+    fi
+  args:
+    executable: /bin/bash
+  no_log: true
+- name: Créer le certificat du laboratoire
+  command:
+    cmd: openssl req -x509 -newkey rsa:3072 -nodes -days 365 -keyout /etc/ssl/private/lab.key -out /etc/ssl/certs/lab.crt -subj /CN=localhost -addext subjectAltName=DNS:localhost,IP:127.0.0.1
+    creates: /etc/ssl/certs/lab.crt
+- fetch:
+    src: /etc/ssl/certs/lab.crt
+    dest: "{{ playbook_dir }}/.state/lab.crt"
+    flat: true
+- name: Configurer le frontend avec détection du nœud actif en base
+  copy:
+    dest: /etc/zabbix/web/zabbix.conf.php
+    group: www-data
+    mode: '0640'
+    content: |
+      <?php
+      $DB['TYPE']='POSTGRESQL';
+      $DB['SERVER']='127.0.0.1';
+      $DB['PORT']='5432';
+      $DB['DATABASE']='zabbix';
+      $DB['USER']='zabbix';
+      $DB['PASSWORD']='{{ pgpass }}';
+      $DB['SCHEMA']='';
+      $DB['ENCRYPTION']=false;
+      $ZBX_SERVER_NAME='CloudOps NOC';
+      $IMAGE_FORMAT_DEFAULT=IMAGE_FORMAT_PNG;
+  no_log: true
+- name: Utiliser la configuration Nginx officielle avec HTTPS
+  blockinfile:
+    path: /etc/zabbix/nginx.conf
+    insertafter: '^server \{'
+    block: |
+      listen 443 ssl;
+      server_name localhost;
+      ssl_certificate /etc/ssl/certs/lab.crt;
+      ssl_certificate_key /etc/ssl/private/lab.key;
+- file:
+    path: /etc/nginx/sites-enabled/default
+    state: absent
+- name: Vérifier le serveur web
+  command: nginx -t
+  changed_when: false
+- systemd:
+    name: "{{ item }}"
+    state: restarted
+    enabled: true
+  loop: [php8.3-fpm, nginx]

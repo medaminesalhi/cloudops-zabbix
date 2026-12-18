@@ -1,0 +1,82 @@
+---
+- hosts: lab
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - import_tasks: common.yml
+
+- hosts: central
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - import_tasks: portal.yml
+
+- hosts: engines
+  become: true
+  serial: 1
+  any_errors_fatal: true
+  tasks:
+    - name: Notification locale sans compte SMTP
+      copy:
+        dest: /usr/lib/zabbix/alertscripts/cloudops-notify
+        mode: '0755'
+        content: |
+          #!/bin/sh
+          logger -t cloudops-alert -- "$1"
+    - name: Définir le nœud HA et son adresse publiée
+      copy:
+        dest: /etc/zabbix/zabbix_server.conf
+        group: zabbix
+        mode: '0640'
+        content: |
+          LogFile=/var/log/zabbix/zabbix_server.log
+          LogFileSize=10
+          PidFile=/run/zabbix/zabbix_server.pid
+          SocketDir=/run/zabbix
+          DBHost=10.77.10.10
+          DBName=zabbix
+          DBUser=zabbix
+          DBPassword={{ pgpass }}
+          DBTLSConnect=required
+          HANodeName={{ inventory_hostname }}
+          NodeAddress={{ ansible_all_ipv4_addresses | select('match','^10[.]77[.]10[.]') | first }}:10051
+          CacheUpdateFrequency=10
+          Timeout=5
+          AlertScriptsPath=/usr/lib/zabbix/alertscripts
+          ExternalScripts=/usr/lib/zabbix/externalscripts
+      no_log: true
+      register: core
+    - name: Lancer le moteur
+      systemd:
+        name: zabbix-server
+        enabled: true
+        state: "{{ 'restarted' if core.changed else 'started' }}"
+    - name: Vérifier le processus HA
+      command: zabbix_server -R ha_status
+      register: hastatus
+      until: hastatus.rc == 0
+      retries: 20
+      delay: 3
+      changed_when: false
+
+- hosts: proxies
+  become: true
+  tasks:
+    - import_tasks: proxy.yml
+
+- hosts: targets
+  become: true
+  tasks:
+    - import_tasks: agent.yml
+
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Configurer la plateforme via son API HTTPS
+      command: python3 files/api.py setup
+      args:
+        chdir: "{{ playbook_dir }}"
+      register: api
+    - debug:
+        var: api.stdout_lines

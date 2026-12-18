@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+umask 077
+mkdir -p .state
+export ANSIBLE_CONFIG="$PWD/ansible.cfg"
+export VAGRANT_DEFAULT_PROVIDER=virtualbox
+check() {
+  for dep in VBoxManage vagrant ansible-playbook openssl curl ssh python3; do
+    command -v "$dep" >/dev/null || { echo "Dépendance absente : $dep. Voir README.md"; exit 1; }
+  done
+  test "$(uname -m)" = x86_64 || { echo "Hôte x86_64 requis"; exit 1; }
+  test -c /dev/vboxdrv || { echo "Pilote VirtualBox indisponible. Vérifiez vboxdrv et Secure Boot."; exit 1; }
+  vagrant validate
+  ansible-playbook site.yml --syntax-check
+  ansible-playbook extra.yml --syntax-check
+}
+config() {
+  vagrant ssh-config portal zbx1 zbx2 web mysql1 relay remote "$@" > .state/ssh.new
+  mv .state/ssh.new .state/ssh
+}
+play() { ansible-playbook "$@" -e @.state/secrets.json; }
+case "${1:-help}" in
+ check) check ;;
+ up|deploy)
+  check
+  if [[ ! -s .state/secrets.json ]]; then
+    if [[ -d .vagrant/machines/portal/virtualbox && -s .vagrant/machines/portal/virtualbox/id ]]; then
+      echo "Secrets manquants. Restaurez .state avant de continuer."; exit 1
+    fi
+    python3 - <<'PY'
+import secrets,json
+with open('.state/secrets.json','x') as f:
+    json.dump(dict(admin='Lab-'+secrets.token_hex(12)+'Z9!',pgpass=secrets.token_hex(20),
+                   psk=secrets.token_hex(32),relaykey=secrets.token_hex(32),
+                   enroll=secrets.token_hex(32)),f)
+PY
+  fi
+  if [[ ! -s .vagrant/machines/portal/virtualbox/id ]]; then rm -f .state/initialized; fi
+  vagrant up portal zbx1 zbx2 web mysql1 relay remote --provider=virtualbox
+  if [[ -s .vagrant/machines/extra/virtualbox/id ]]; then vagrant up extra; fi
+  config
+  test -s .state/ssh
+  play site.yml
+  if [[ -s .vagrant/machines/extra/virtualbox/id ]]; then config extra; fi
+  ./lab verify
+  ./lab access ;;
+ extra) vagrant up extra; config extra; play extra.yml; ./lab verify extra ;;
+ verify) python3 files/api.py verify "${2:-base}" ;;
+ access) echo 'https://localhost:8443   Admin'
+  python3 -c 'import json;print(json.load(open(".state/secrets.json"))["admin"])' ;;
+ status) vagrant status; vagrant ssh zbx1 -c 'sudo zabbix_server -R ha_status' || vagrant ssh zbx2 -c 'sudo zabbix_server -R ha_status' ;;
+ cpu) vagrant ssh web -c 'stress-ng --cpu 1 --timeout 65s' ;;
+ nginx) vagrant ssh web -c 'date -Is; sudo systemctl stop nginx'; echo "Suivez http://127.0.0.1:8088 et Monitoring > Problems" ;;
+ db) vagrant ssh mysql1 -c 'sudo systemd-run --on-active=90s /usr/bin/systemctl start mysql && sudo systemctl stop mysql' ;;
+ cut) vagrant ssh relay -c 'sudo /usr/local/sbin/lab-cut' ;;
+ failover)
+  case "${2:-}" in zbx1|zbx2) ;; *) echo "Indiquez le nœud actif : ./lab failover zbx1 ou zbx2"; exit 1;; esac
+  vagrant ssh "$2" -c 'sudo systemd-run --on-active=120s /usr/bin/systemctl start zabbix-server && sudo systemctl stop zabbix-server' ;;
+ restore)
+  vagrant ssh relay -c 'sudo /usr/local/sbin/lab-cut reset'
+  for h in zbx1 zbx2; do vagrant ssh "$h" -c 'sudo systemctl start zabbix-server'; done
+  vagrant ssh mysql1 -c 'sudo systemctl start mysql'
+  vagrant ssh web -c 'sudo systemctl start nginx' ;;
+ halt) vagrant halt ;;
+ *) echo "Usage: ./lab {check|up|access|verify|extra|status|cpu|nginx|db|cut|failover zbx1|restore|halt}" ;;
+esac
